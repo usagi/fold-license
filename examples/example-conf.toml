@@ -1,7 +1,9 @@
-format = "Toml"
-in = [".", "examples/example.yarn", "path/to/somewhere", "target/**/pattern/*"]
+# Example configuration: `fold-license -c examples/example-conf.toml`
+format = "toml"
+in = [".", "examples/example.yarn"]
 out = "target/output.toml"
 silent = false
 pretty = true
 cargo = true
-yarn = true
+node = true
+include_license_text = false

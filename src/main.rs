@@ -1,26 +1,36 @@
-pub mod conf;
-pub mod converter;
-pub mod license_type;
-pub mod retriever;
+//! `fold-license` CLI entrypoint.
 
-fn main()
-{
- let conf = conf::Conf::init().unwrap();
+use std::process::ExitCode;
 
- let log_level = conf
-  .silent
-  .and_then(|s| s.then(|| log::LevelFilter::Off))
-  .unwrap_or(log::LevelFilter::Trace);
- femme::with_level(log_level);
+use fold_license::{
+	conf::Conf,
+	converter::{licenses_to_output, patterns_to_target_dirs, target_dirs_to_licenses},
+	error::FoldError,
+	logger::init_stderr_logger,
+};
 
- let target_dirs = converter::patterns_to_target_dirs(&conf);
- let licenses = converter::target_dirs_to_licenses(target_dirs.as_slice(), &conf);
+fn run() -> Result<(), FoldError> {
+	let conf = Conf::init()?;
 
- converter::licenses_to_output(
-  licenses.as_slice(),
-  conf.format.unwrap_or_default(),
-  conf.pretty.unwrap_or_default(),
-  conf.out
- )
- .unwrap();
+	let log_level = if conf.silent.unwrap_or(false) {
+		log::LevelFilter::Off
+	} else {
+		log::LevelFilter::Info
+	};
+	init_stderr_logger(log_level);
+
+	let target_dirs = patterns_to_target_dirs(&conf);
+	let licenses = target_dirs_to_licenses(&target_dirs, &conf);
+
+	licenses_to_output(&licenses, conf.format.unwrap_or_default(), conf.pretty.unwrap_or(false), conf.out)
+}
+
+fn main() -> ExitCode {
+	match run() {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(err) => {
+			eprintln!("error: {err}");
+			ExitCode::FAILURE
+		}
+	}
 }

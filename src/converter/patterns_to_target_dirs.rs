@@ -1,94 +1,98 @@
+//! Expands glob patterns (`-i` / `in = [...]`) into sorted, deduplicated target directories.
+
+use std::{
+	collections::BTreeSet,
+	env,
+	path::{Component, Path, PathBuf},
+};
+
 use crate::conf::Conf;
-use itertools::Itertools;
 
-pub fn patterns_to_target_dirs(conf: &Conf) -> Vec<std::path::PathBuf>
-{
- let targets = conf
-  .r#in
-  .clone()
-  .unwrap_or_default()
-  .iter()
-  .filter_map(|pattern| {
-   let paths = match glob::glob(pattern.as_str())
-   {
-    Err(e) =>
-    {
-     log::error!("⛔ `-i {pattern:?}`, glob this pattern is 🆖. to skip this pattern; e={e:?}");
-     return None;
-    },
-    Ok(paths) =>
-    {
-     log::debug!("💁 `-i {pattern:?}`, glob this pattern is 🆗.");
-     paths
-    }
-   };
+/// Resolves all glob patterns in `conf.in` into normalized, sorted, deduplicated directory paths.
+///
+/// Symlinks and regular files are skipped; invalid glob patterns or missing matches are logged as warnings/errors.
+#[must_use]
+pub fn patterns_to_target_dirs(conf: &Conf) -> Vec<PathBuf> {
+	let base_dir = env::current_dir().ok();
+	let mut unique_dirs = BTreeSet::new();
 
-   let dirs = paths
-    .into_iter()
-    .filter_map(|path_maybe| {
-     match path_maybe
-     {
-      Err(e) =>
-      {
-       log::error!("  💥 {e:?}");
-       None
-      },
-      Ok(symlink) if symlink.is_symlink() =>
-      {
-       log::trace!("  🔗 {symlink:?} is a symlink, then skip it.");
-       None
-      },
+	for pattern in conf.r#in.as_deref().unwrap_or_default() {
+		let paths = match glob::glob(pattern.as_str()) {
+			Ok(paths) => {
+				log::debug!("resolved glob pattern `{pattern}`.");
+				paths
+			}
+			Err(err) => {
+				log::error!("invalid glob pattern `{pattern}` (skipping): {err}");
+				continue;
+			}
+		};
 
-      Ok(file) if file.is_file() =>
-      {
-       log::trace!("  🗃️ {file:?} is a file, then skip it.");
-       None
-      },
-      Ok(dir) if dir.is_dir() =>
-      {
-       log::debug!("  📁 {dir:?} is a dir, then target it.");
-       match dir.is_absolute()
-       {
-        true => Some(dir),
-        false =>
-        {
-         match std::env::current_dir()
-         {
-          Ok(dir0) => Some(path_clean::PathClean::clean(&dir0.join(dir))),
-          Err(e) =>
-          {
-           log::error!("Could not get the current path, then it cannot resolve to an absolute path; e={e:?}");
-           None
-          }
-         }
-        },
-       }
-      },
-      unknown =>
-      {
-       log::error!("  💥 unknown error; unknown={unknown:?}");
-       None
-      }
-     }
-    })
-    .collect::<Vec<_>>();
-   match dirs.len()
-   {
-    0 => log::warn!("    ⚠ It is not an error, but this pattern has no folders."),
-    1 => log::info!("    ➕ Added 1 folder to the targets."),
-    n => log::info!("    ➕ Added {n} folders to the targets.")
-   }
-   Some(dirs)
-  })
-  .flatten()
-  .sorted()
-  .unique()
-  .collect::<Vec<_>>();
- match targets.len()
- {
-  0 => log::warn!("  ⚠ It is not an error, but all of patterns has not folders."),
-  1 => log::info!("  💖 Total 1 folder to the targets."),
-  n => log::info!("  💖 Total {n} folders to the targets.")
- }
- targets
+		let mut matched_in_pattern = 0_usize;
+		for entry in paths {
+			match entry {
+				Ok(path) if path.is_symlink() => {
+					log::trace!("skipping symlink `{}`.", path.display());
+				}
+				Ok(path) if path.is_file() => {
+					log::trace!("skipping regular file `{}`.", path.display());
+				}
+				Ok(dir) if dir.is_dir() => {
+					let normalized = if dir.is_absolute() {
+						normalize_lexical_path(&dir)
+					} else if let Some(cwd) = &base_dir {
+						normalize_lexical_path(&cwd.join(&dir))
+					} else {
+						normalize_lexical_path(&dir)
+					};
+					unique_dirs.insert(normalized);
+					matched_in_pattern += 1;
+				}
+				Ok(other) => {
+					log::trace!("skipping non-directory entry `{}`.", other.display());
+				}
+				Err(err) => {
+					log::warn!("glob traversal error in `{pattern}`: {err}");
+				}
+			}
+		}
+
+		match matched_in_pattern {
+			0 => log::warn!("pattern `{pattern}` matched 0 directories."),
+			1 => log::info!("pattern `{pattern}` matched 1 directory."),
+			n => log::info!("pattern `{pattern}` matched {n} directories."),
+		}
+	}
+
+	let targets: Vec<PathBuf> = unique_dirs.into_iter().collect();
+	match targets.len() {
+		0 => log::warn!("total target directories: 0."),
+		1 => log::info!("total target directories: 1."),
+		n => log::info!("total target directories: {n}."),
+	}
+	targets
+}
+
+/// Lexically normalizes `.` and `..` components without requiring filesystem `canonicalize` UNC prefixes on Windows.
+#[must_use]
+pub fn normalize_lexical_path(path: &Path) -> PathBuf {
+	let mut out = PathBuf::new();
+	for comp in path.components() {
+		match comp {
+			Component::CurDir => {}
+			Component::ParentDir => {
+				if !out.pop() {
+					out.push(comp.as_os_str());
+				}
+			}
+			Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+				out.push(comp.as_os_str());
+			}
+		}
+	}
+	if out.as_os_str().is_empty() {
+		PathBuf::from(".")
+	} else {
+		out
+	}
 }
